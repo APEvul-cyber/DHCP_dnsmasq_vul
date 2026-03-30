@@ -132,3 +132,7 @@ The `attacker_client.py` script (Scapy, Python 3) performs three phases:
 - RFC 2131 — Dynamic Host Configuration Protocol (§4.2, §4.3.2)
 - RFC 2132 — DHCP Options and BOOTP Vendor Extensions (§9.13 — Vendor Class Identifier)
 - CWE-863 — Incorrect Authorization
+
+## 9. Related Reports
+
+- **This repository**: https://github.com/APEvul-cyber/DHCP_dnsmasq_vul
