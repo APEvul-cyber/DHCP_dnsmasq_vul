@@ -1,0 +1,136 @@
+**Threat Model:**
+
+- **Attack Assumption:**
+  - Environment: Typical enterprise IPv4 network with one or more centralized DHCP servers (e.g., ISC dhcpd/Kea, Windows DHCP, Cisco IOS DHCP) serving clients on a shared L2 segment or via DHCP relay.
+  - DHCP is used for dynamic address assignment and per-device configuration, with **vendor-class-based policies**, such as:
+    - Separate address pools per device type (e.g., phones vs laptops vs guests).
+    - Different default routes, DNS servers, PXE boot parameters, or management servers based on `option 60`.
+  - DHCP behavior follows RFC 2131 and RFC 2132:
+    - Vendor Class Identifier is defined in RFC 2132 §9.13 and is fully client-supplied.
+    - RFC 2131 §4.2 explicitly allows servers to use vendor-specific information (including `option 60`) during parameter selection when processing DHCPREQUEST.
+    - DHCP server commits/updates bindings and configuration on ACK in response to DHCPREQUEST (RFC 2131 §3.1, §4.3.2).
+  - No DHCP snooping, option validation, or policy that rejects unexpected Vendor Class Identifiers; server is configured to classify clients using `option 60` and to select pools/options accordingly.
+
+- **Attacker Capability:**
+  - The attacker is on the same broadcast domain or reachable via relay to the DHCP server.
+  - The attacker is restricted to **sending exactly one DHCPREQUEST message** (the relevant type for this option) and may passively receive and inspect the DHCPACK (or other response).
+  - It is allowed that:
+    - The attacker already has a valid lease from earlier legitimate exchanges, or
+    - The server already has state for the attacker’s MAC/client-id, such that a single DHCPREQUEST is meaningful (e.g., RENEWING/REBINDING/INIT-REBOOT behavior).
+
+
+---
+
+**Attack Procedure:**
+
+1. **Precondition / State Setup (non-malicious):**
+   - The attacker’s host previously obtained a lease using normal DHCP without sending a malicious vendor class (e.g., either no Vendor Class Identifier or a benign one).  
+   - The DHCP server holds a binding for the attacker’s `chaddr`/client-id with some associated pool and options that reflect the original vendor class (or lack thereof).
+
+2. **Craft Single Malicious DHCPREQUEST:**
+   - The attacker crafts a single DHCPREQUEST message, pretending to be the same client (same `chaddr`, and typically same client-identifier and IP/`ciaddr` as the existing lease) but with a **forged Vendor Class Identifier** (DHCP Option 60).
+   - This REQUEST fits one of the standard server-handling paths in RFC 2131 §4.3.2:
+     - RENEWING/REBINDING (unicast or broadcast REQUEST including `ciaddr`), or
+     - INIT-REBOOT (broadcast REQUEST with `ciaddr = 0`, `requested IP address` option set to the current lease).
+   - The REQUEST includes:
+     - Option 53: DHCP Message Type = DHCPREQUEST.
+     - Option 61: Client Identifier matching the existing lease (if used by the server).
+     - Option 50 or `ciaddr`: the current leased IP.
+     - **Option 60: Vendor Class Identifier** with a value chosen to match a more-privileged server class (e.g., `"CORP-LAPTOP"`, `"IPPHONE"`, `"PXEClient:Arch:00007"`), according to how the target DHCP server is configured.
+
+3. **Server Classification and State Change:**
+   - In processing the DHCPREQUEST, a standards-compliant server is allowed by RFC 2131 §4.2 and RFC 2132 §9.13 to:
+     - Evaluate the Vendor Class Identifier supplied by the client.
+     - Select configuration parameters (address pool, options) based on that vendor class.
+   - Common real-world configurations (ISC dhcpd, Kea, Cisco IOS) use `class`/`match if` rules based on `option vendor-class-identifier` to:
+     - Move the client into a different address pool (e.g., “phones”, “corp”, “guest”).
+     - Apply different option sets (e.g., DNS, routers, TFTP/boot servers).
+   - On accepting the REQUEST, the server sends a DHCPACK and **commits** the binding with:
+     - The lease parameters corresponding to the new vendor class (possibly a different IP and/or different options).
+     - The vendor-class association persisted in its lease database/logs.
+   - This is a **security-relevant, persistent state change** caused by a single DHCPREQUEST carrying the forged Option 60.
+
+4. **Security Impact:**
+   - By choosing a vendor class that maps to a more privileged or otherwise sensitive server configuration, the attacker can:
+     - Obtain IP address and routes from a pool intended for trusted devices (e.g., corporate-managed laptops) instead of untrusted/guest pools.
+     - Receive DNS servers, search domains, or default routes that place them logically inside a more trusted security zone.
+     - Acquire boot/TFTP parameters (PXE, VoIP) that expose management interfaces or internal infrastructure.
+   - This change persists for at least the duration of the lease and is reflected both in:
+     - The attacker’s own network configuration (from the DHCPACK).
+     - The server’s binding and logs, which now treat the attacker as a different (more privileged) device class.
+
+5. **Observable Success Criteria:**
+   - The attacker’s single DHCPREQUEST results in a DHCPACK that:
+     - Contains an IP address or prefix from a different pool than before, and/or
+     - Returns option sets (routers, DNS, etc.) associated with the forged vendor class.
+   - Server-side evidence: DHCP server lease database/logs show the binding now classified in the “wrong” class or pool based on the forged Vendor Class Identifier.
+
+
+---
+
+**Attack Message:**
+
+Example DHCPREQUEST packet (broadcast or unicast) in a JSON-like structure:
+
+```json
+{
+  "dhcp_header": {
+    "op": 1,
+    "htype": 1,
+    "hlen": 6,
+    "hops": 0,
+    "xid": "0x3903F326",
+    "secs": 0,
+    "flags": "0x0000",
+    "ciaddr": "192.0.2.50",
+    "yiaddr": "0.0.0.0",
+    "siaddr": "0.0.0.0",
+    "giaddr": "0.0.0.0",
+    "chaddr": "00:11:22:33:44:55"
+  },
+  "options": [
+    {
+      "code": 53,
+      "name": "DHCP Message Type",
+      "value": "DHCPREQUEST"
+    },
+    {
+      "code": 61,
+      "name": "Client Identifier",
+      "value": "01:00:11:22:33:44:55"
+    },
+    {
+      "code": 50,
+      "name": "Requested IP Address",
+      "value": "192.0.2.50"
+    },
+    {
+      "code": 54,
+      "name": "Server Identifier",
+      "value": "192.0.2.1"
+    },
+    {
+      "code": 60,
+      "name": "Vendor Class Identifier",
+      "value": "CORP-LAPTOP-MANAGED"
+    },
+    {
+      "code": 55,
+      "name": "Parameter Request List",
+      "value": [1, 3, 6, 15, 42]
+    },
+    {
+      "code": 255,
+      "name": "End",
+      "value": null
+    }
+  ]
+}
+```
+
+- The critical malicious element is the `Vendor Class Identifier` (Option 60) set to a value that the server’s configuration associates with a more privileged pool or option set than the attacker would otherwise receive.
+
+
+---
+
+**Classification:** ATTACK

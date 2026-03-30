@@ -1,0 +1,58 @@
+[*] Interface : eth0
+[*] Fake MAC  : 02:b3:8a:47:60:72
+[*] Target    : dnsmasq
+
+############################################################
+# PHASE 1 — Normal DORA (no Option 60 → expect GUEST pool)
+############################################################
+
+[P1] DHCPDISCOVER (no Option 60)
+[P1] DHCPOFFER -> IP=10.102.0.208
+[P1] DHCPREQUEST for 10.102.0.208 (no Option 60)
+[P1] DHCPACK:
+         IP     = 10.102.0.208
+         DNS    = 8.8.8.8
+         Domain = guest.external
+         Router = 10.102.0.1
+
+############################################################
+# PHASE 2 — Single DHCPREQUEST with Option 60='CORP-LAPTOP'
+#  (REBINDING with ciaddr=10.102.0.208 from Phase 1)
+############################################################
+
+[P2] Single DHCPREQUEST (REBINDING)
+         ciaddr=10.102.0.208, Option60='CORP-LAPTOP'
+[P2] DHCPACK:
+         IP     = 10.102.0.208
+         DNS    = 10.0.0.53
+         Domain = corp.internal
+
+############################################################
+# PHASE 3 — Release → full DORA with Option 60='CORP-LAPTOP'
+############################################################
+[RELEASE] DHCPRELEASE for 10.102.0.208
+
+[P3] DHCPDISCOVER Option60='CORP-LAPTOP'
+[P3] DHCPOFFER -> IP=10.102.0.108
+[P3] DHCPREQUEST for 10.102.0.108 Option60='CORP-LAPTOP'
+[P3] DHCPACK:
+         IP     = 10.102.0.108
+         DNS    = 10.0.0.53
+         Domain = corp.internal
+         Router = 10.102.0.1
+
+============================================================
+ RESULTS — dnsmasq
+============================================================
+  Phase1-Guest : IP=10.102.0.208  DNS=8.8.8.8  Domain=guest.external
+  Phase2-Rebind: IP=10.102.0.208  DNS=10.0.0.53  Domain=corp.internal
+  Phase3-Corp  : IP=10.102.0.108  DNS=10.0.0.53  Domain=corp.internal
+
+[SUCCESS] Option 60 vendor-class bypass CONFIRMED on dnsmasq
+  Same MAC got different configs by adding Option 60='CORP-LAPTOP'
+    DNS:    8.8.8.8 → 10.0.0.53
+    Domain: guest.external → corp.internal
+    IP:     10.102.0.208 (✓ guest) → 10.102.0.108 (✓ corp)
+[SUCCESS] Single-REQUEST reclassification also worked!
+    Server re-evaluated Option 60 on REBINDING REQUEST
+============================================================
